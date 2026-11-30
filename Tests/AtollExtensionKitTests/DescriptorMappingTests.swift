@@ -185,9 +185,9 @@ struct DescriptorMappingTests {
 
     @Test("The accent sentinel survives the color initializer")
     func accentSurvives() {
-        #expect(AtollColorDescriptor.accent.isAccent)
-        #expect(AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).red == 1)
-        #expect(!AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).isAccent)
+        #expect(AtollExtensionKit.AtollColorDescriptor.accent.isAccent)
+        #expect(AtollExtensionKit.AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).red == 1)
+        #expect(!AtollExtensionKit.AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).isAccent)
     }
 }
 
