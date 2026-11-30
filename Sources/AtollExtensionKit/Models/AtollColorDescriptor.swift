@@ -15,6 +15,14 @@ public struct AtollColorDescriptor: Codable, Sendable, Hashable {
     public let alpha: Double
     
     public init(red: Double, green: Double, blue: Double, alpha: Double = 1.0) {
+        // (-1, -1, -1) is the `.accent` sentinel and must survive unclamped.
+        if red < 0 && green < 0 && blue < 0 {
+            self.red = -1
+            self.green = -1
+            self.blue = -1
+            self.alpha = min(max(alpha, 0), 1)
+            return
+        }
         self.red = min(max(red, 0), 1)
         self.green = min(max(green, 0), 1)
         self.blue = min(max(blue, 0), 1)

@@ -357,8 +357,6 @@ extension AtollNotchContentSection {
 }
 
 extension AtollNotchExperienceDescriptor.TabConfiguration {
-    /// `contentLayout` has no AtollRPC counterpart yet, so it is not transmitted;
-    /// Atoll renders the standard layout, exactly as hosts that predate the field do.
     var rpcValue: AtollRPC.AtollNotchExperienceDescriptor.TabConfiguration {
         AtollRPC.AtollNotchExperienceDescriptor.TabConfiguration(
             title: title,
@@ -369,6 +367,7 @@ extension AtollNotchExperienceDescriptor.TabConfiguration {
             sections: sections.map(\.rpcValue),
             webContent: webContent?.rpcValue,
             allowWebInteraction: allowWebInteraction,
+            contentLayout: contentLayout.flatMap { .init(rawValue: $0.rawValue) },
             footnote: footnote
         )
     }

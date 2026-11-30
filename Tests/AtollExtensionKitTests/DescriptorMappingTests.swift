@@ -176,12 +176,18 @@ struct DescriptorMappingTests {
         #expect(try jsonTree(descriptor) == jsonTree(rpc))
     }
 
-    @Test("Notch tab contentLayout is the only field not transmitted")
-    func notchContentLayoutIsDropped() throws {
+    @Test("Notch tab contentLayout is transmitted")
+    func notchContentLayoutIsTransmitted() throws {
         let tab = AtollExtensionKit.AtollNotchExperienceDescriptor.TabConfiguration(title: "T", contentLayout: .contentOnly)
-        let expected = try jsonTree(tab).mutableCopy() as! NSMutableDictionary
-        expected.removeObject(forKey: "contentLayout")
-        #expect(try jsonTree(tab.rpcValue) == expected)
+        #expect(try jsonTree(tab.rpcValue) == jsonTree(tab))
+        #expect(tab.rpcValue.contentLayout == .contentOnly)
+    }
+
+    @Test("The accent sentinel survives the color initializer")
+    func accentSurvives() {
+        #expect(AtollColorDescriptor.accent.isAccent)
+        #expect(AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).red == 1)
+        #expect(!AtollColorDescriptor(red: 2, green: -0.5, blue: 0.5).isAccent)
     }
 }
 
