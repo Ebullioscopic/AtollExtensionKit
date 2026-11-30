@@ -26,7 +26,7 @@
 - **Sneak Peek Alignment** - Route titles/subtitles into Atoll's inline HUD so text never hides under the notch with configurable duration and modes  
 - **Full Customization** - Icons, colors, progress indicators, leading overrides, marquee/countdown trailing text, center styles, and sneak peek configuration  
 - **Transparent Web Widgets** - Liquid glass materials, custom borders/shadows, and sandboxed transparent web views for bespoke lock screen chrome  
-- **XPC Communication** - Fast, secure inter-process communication  
+- **AtollRPC Transport** - Local JSON-RPC that works with both Atoll editions, no bundle-ID matching required  
 - **Permission System** - User-controlled authorization in Atoll Settings  
 - **Priority Management** - Smart conflict resolution when multiple activities compete  
 - **Type-Safe** - Modern Swift API with Codable models and async/await  
@@ -42,9 +42,11 @@ Add AtollExtensionKit to your project using Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ebullioscopic/AtollExtensionKit.git", from: "1.0.0")
+    .package(url: "https://github.com/ebullioscopic/AtollExtensionKit.git", from: "2.0.0")
 ]
 ```
+
+> **2.0.0:** `AtollClient` and all descriptor types are unchanged from 1.x; only the transport changed (XPC → [AtollRPC](https://github.com/Ebullioscopic/AtollRPC)). Rebuild and you are done.
 
 ### Basic Usage
 
@@ -89,7 +91,7 @@ try await AtollClient.shared.presentLiveActivity(activity)
 3. **Validate before sending** – the SDK performs client-side validation, but you can also call `ExtensionDescriptorValidator.validate(_:)` in tests to spot length/size issues before hitting Atoll.
 4. **Present and update** – use `presentLiveActivity(_:)` for the initial payload, then `updateLiveActivity(_:)` with the same `id` whenever state changes. Dismiss finished sessions with `dismissLiveActivity(activityID:)` to free space for other apps.
 5. **Listen for callbacks** – hook `onActivityDismiss` to learn when the user or Atoll revoked your activity so you can stop background work or show UI in your app.
-6. **Debug with Atoll diagnostics** – inside Atoll → Settings → Extensions, enable *Extension diagnostics logging* to mirror every XPC payload, validation decision, and display outcome in the macOS Console under the `com.ebullioscopic.Atoll` subsystem. The new logs call out whether your activity rendered (music pairing vs standalone) or was hidden by user settings.
+6. **Debug with Atoll diagnostics** – inside Atoll → Settings → Extensions, enable *Extension diagnostics logging* to mirror every RPC payload, validation decision, and display outcome in the macOS Console under the `com.ebullioscopic.Atoll` subsystem. The new logs call out whether your activity rendered (music pairing vs standalone) or was hidden by user settings.
 
 > Tip: keep a single long-lived `AtollClient.shared` reference per process and re-use descriptor builders to avoid repeatedly instantiating large payloads.
 
@@ -258,12 +260,12 @@ This snippet mirrors the host slider so your widget’s glass tracks the same vi
 
 ## Architecture
 
-AtollExtensionKit uses **XPC (Cross-Process Communication)** to securely communicate with the Atoll app:
+Since 2.0.0, AtollExtensionKit talks to Atoll through the [AtollRPC](https://github.com/Ebullioscopic/AtollRPC) client library (JSON-RPC over a local unix socket or WebSocket):
 
 ```
-┌─────────────────────┐         XPC          ┌─────────────────────┐
+┌─────────────────────┐      AtollRPC        ┌─────────────────────┐
 │  Your App           │◄──────────────────►  │  Atoll              │
-│  (AtollClient)      │   Mach Service      │  (XPC Service)      │
+│  (AtollClient)      │  unix socket / WS    │  (RPC server)       │
 └─────────────────────┘                      └─────────────────────┘
          │                                              │
          │ Present Activity                             │ Render in Notch
@@ -272,12 +274,19 @@ AtollExtensionKit uses **XPC (Cross-Process Communication)** to securely communi
          └─────────────────────────────────────────────►┘
 ```
 
+### Transport
+
+- **Works with both Atoll editions** – the open-source build and the Mac App Store build. The client finds Atoll automatically (the unix socket advertised by Atoll's discovery file, then the App Store edition's WebSocket port 9021, then the open-source edition's port 9020).
+- **No bundle-ID matching requirement** – any app can connect; access is granted by the user in Atoll's Settings → Extensions, and Atoll issues a token that is kept in your app's keychain.
+- The 1.x transport (an `NSXPCConnection` to the `com.ebullioscopic.Atoll.xpc` mach service) was removed: Atoll never registered that service, so it could not connect ([Atoll#708](https://github.com/Ebullioscopic/Atoll/issues/708)). The public `AtollXPCServiceProtocol` / `AtollXPCClientProtocol` protocols were removed with it.
+- AtollExtensionKit's descriptor types stay public and unchanged; they are converted 1:1 to AtollRPC's descriptors internally. The one exception is `TabConfiguration.contentLayout`, which AtollRPC does not carry yet, so Atoll renders the standard tab layout.
+
 ### Key Components
 
 1. **AtollClient** - Main SDK interface (singleton)
-2. **Data Models** - Codable descriptors for activities/widgets
-3. **XPC Protocols** - Service contract between apps and Atoll
-4. **Connection Manager** - Handles XPC lifecycle and retries
+2. **Data Models** - Codable descriptors for activities/widgets/notch experiences
+3. **AtollRPC mapping** - Converts the descriptors and errors to and from AtollRPC
+4. **AtollRPCClient** - Connection, reconnection, authorization tokens and dismissal notifications
 5. **Error Handling** - Comprehensive error types with localized messages
 
 ---
@@ -373,8 +382,8 @@ All SDK methods throw typed errors:
 enum AtollExtensionKitError: LocalizedError {
     case atollNotInstalled          // Atoll not found
     case notAuthorized              // User denied permission
-    case serviceUnavailable         // XPC service down
-    case connectionFailed(Error)    // Network/XPC issue
+    case serviceUnavailable         // Atoll RPC server unavailable
+    case connectionFailed(Error)    // Socket/RPC issue
     case invalidDescriptor(String)  // Validation failed
     case activityNotFound(String)   // Activity ID not found
     case widgetNotFound(String)     // Widget ID not found
@@ -445,11 +454,11 @@ Use these samples as blueprints: duplicate them to experiment with authorization
 3. Check priority (higher priority activities hide lower ones)
 4. Ensure descriptor validation passes
 
-### XPC Connection Issues
+### Connection Issues
 
-- Mach service requires Atoll to be running
-- Connections auto-retry with exponential backoff
-- Check Console.app for XPC errors
+- Atoll must be running (either edition); `AtollClient` connects on first use and reconnects automatically
+- `serviceUnavailable` means Atoll is installed but its RPC server is not reachable – make sure Atoll is running and up to date
+- Check Console.app for Atoll's extension diagnostics
 
 ---
 

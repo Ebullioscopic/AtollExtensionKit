@@ -37,6 +37,8 @@ targets: [
 ]
 ```
 
+AtollExtensionKit 2.0 depends on [AtollRPC](https://github.com/Ebullioscopic/AtollRPC); Swift Package Manager resolves it automatically.
+
 ### Common Installation Issues
 
 **"No such module 'AtollExtensionKit'":**
@@ -139,11 +141,21 @@ try await client.presentLockScreenWidget(widget)
 
 ---
 
+## Transport
+
+AtollExtensionKit 2.0 sends every request through [AtollRPC](https://github.com/Ebullioscopic/AtollRPC) instead of XPC. Your code does not change – `AtollClient` keeps the same API and connects on first use.
+
+- **Works with both Atoll editions** (open-source and Mac App Store). The client finds Atoll by itself: the unix socket advertised in Atoll's discovery file, then WebSocket port 9021 (App Store edition), then 9020 (open-source edition).
+- **No bundle-ID matching requirement.** Any app can connect; the user approves it once in Atoll Settings → Extensions, and the issued token is stored in your app's keychain.
+- Descriptors are converted 1:1 to AtollRPC's types. `TabConfiguration.contentLayout` is not transmitted yet (Atoll uses the standard layout).
+
+---
+
 ## Integration Points with Atoll
 
 ### ✅ Server-Side Implementation Complete
 
-1. **XPC Service** (`ExtensionXPCServiceHost`) - Listening on `com.ebullioscopic.Atoll.xpc`
+1. **RPC Server** - AtollRPC endpoint (unix socket + local WebSocket) that `AtollClient` connects to
 2. **Authorization Manager** - Tracks approved apps in Settings → Extensions
 3. **Live Activity Manager** - Renders third-party activities in the notch
 4. **Lock Screen Widget Manager** - Displays widgets on lock screen
@@ -318,7 +330,7 @@ do {
 
 ### "Atoll not running"
 - Launch Atoll (DynamicIsland.app)
-- Check if XPC service started (check Atoll logs)
+- Make sure Atoll's RPC server is reachable (check Atoll logs)
 
 ### "Unauthorized"
 - Open Atoll Settings → Extensions

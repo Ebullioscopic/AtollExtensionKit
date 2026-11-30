@@ -5,67 +5,88 @@
 //  Main client interface for third-party apps to communicate with Atoll.
 //
 
+import AppKit
+import AtollRPC
 import Foundation
 
 /// Main client class for interacting with Atoll.
+///
+/// Requests travel over AtollRPC (JSON-RPC on Atoll's unix socket or local
+/// WebSocket), so any app can talk to either edition of Atoll regardless of
+/// its bundle identifier.
 @MainActor
 public final class AtollClient: @unchecked Sendable {
     /// Shared singleton instance
     public static let shared = AtollClient()
-    
-    private let connectionManager: AtollXPCConnectionManager
-    private var authorizationCallbacks: [(Bool) -> Void] = []
-    private var activityDismissalHandlers: [String: () -> Void] = [:]
-    private var widgetDismissalHandlers: [String: () -> Void] = [:]
-    private var notchDismissalHandlers: [String: () -> Void] = [:]
-    
+
+    private static let atollBundleIdentifiers = [
+        "com.ebullioscopic.Atoll",
+        "com.Ebullioscopic.Atoll",
+        "com.ebullioscopic.Atoll.dev",
+        "com.Ebullioscopic.Atoll.dev"
+    ]
+
+    private let rpcClient: AtollRPCClient
+
     /// Initialize a new AtollClient instance.
     /// For most use cases, use `AtollClient.shared` instead.
     public init() {
-        self.connectionManager = AtollXPCConnectionManager()
-        setupNotificationHandlers()
+        self.rpcClient = AtollRPCClient()
     }
-    
+
     // MARK: - Installation & Version Checks
-    
+
     /// Check if Atoll is installed on this system.
     public var isAtollInstalled: Bool {
-        connectionManager.isAtollInstalled
+        let isRunning = Self.atollBundleIdentifiers.contains {
+            !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+        }
+        if isRunning || AtollDiscovery.read() != nil {
+            return true
+        }
+
+        let workspace = NSWorkspace.shared
+        if Self.atollBundleIdentifiers.contains(where: { workspace.urlForApplication(withBundleIdentifier: $0) != nil }) {
+            return true
+        }
+
+        let fallbackPaths = [
+            "/Applications/Atoll.app",
+            NSString(string: NSHomeDirectory()).appendingPathComponent("Applications/Atoll.app")
+        ]
+        return fallbackPaths.contains { FileManager.default.fileExists(atPath: $0) }
     }
-    
-    /// Get the installed Atoll version (nil if not installed).
+
+    /// Get the installed Atoll version.
     public func getAtollVersion() async throws -> String {
-        try await connectionManager.getVersion()
+        try await perform { try await $0.getAtollVersion() }
     }
-    
+
     /// Check version compatibility.
     public func checkCompatibility(minimumVersion: String = "1.0.0") async throws {
-        let installedVersion = try await getAtollVersion()
-        if !isVersionCompatible(installed: installedVersion, required: minimumVersion) {
-            throw AtollExtensionKitError.incompatibleVersion(required: minimumVersion, found: installedVersion)
-        }
+        try await perform { try await $0.checkCompatibility(minimumVersion: minimumVersion) }
     }
-    
+
     // MARK: - Authorization
-    
+
     /// Request authorization to display live activities.
     /// This will prompt the user if not already authorized.
     public func requestAuthorization() async throws -> Bool {
-        try await connectionManager.requestAuthorization()
+        try await perform { try await $0.requestAuthorization() }
     }
-    
+
     /// Check if the app is currently authorized.
     public func checkAuthorization() async throws -> Bool {
-        try await connectionManager.checkAuthorization()
+        try await perform { try await $0.checkAuthorization() }
     }
-    
+
     /// Register a callback for authorization status changes.
     public func onAuthorizationChange(_ callback: @escaping (Bool) -> Void) {
-        authorizationCallbacks.append(callback)
+        rpcClient.onAuthorizationChange(callback)
     }
-    
+
     // MARK: - Live Activities
-    
+
     /// Present a live activity.
     /// - Parameter descriptor: The activity descriptor
     /// - Throws: AtollExtensionKitError if presentation fails
@@ -73,15 +94,9 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Descriptor validation failed")
         }
-        
-        let isAuthorized = try await checkAuthorization()
-        guard isAuthorized else {
-            throw AtollExtensionKitError.notAuthorized
-        }
-        
-        try await connectionManager.presentLiveActivity(descriptor)
+        try await perform { try await $0.presentLiveActivity(descriptor.rpcValue) }
     }
-    
+
     /// Update an existing live activity.
     /// - Parameter descriptor: Updated descriptor (must have same ID)
     /// - Throws: AtollExtensionKitError if update fails
@@ -89,26 +104,25 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Descriptor validation failed")
         }
-        
-        try await connectionManager.updateLiveActivity(descriptor)
+        try await perform { try await $0.updateLiveActivity(descriptor.rpcValue) }
     }
-    
+
     /// Dismiss a live activity.
     /// - Parameter activityID: The activity identifier to dismiss
     /// - Throws: AtollExtensionKitError if dismissal fails
     public func dismissLiveActivity(activityID: String) async throws {
-        try await connectionManager.dismissLiveActivity(activityID: activityID)
+        try await perform { try await $0.dismissLiveActivity(activityID: activityID) }
     }
-    
+
     /// Register a callback for when an activity is dismissed (by user or system).
     /// - Parameter activityID: The activity to monitor
     /// - Parameter callback: Called when activity is dismissed
     public func onActivityDismiss(activityID: String, callback: @escaping () -> Void) {
-        activityDismissalHandlers[activityID] = callback
+        rpcClient.onActivityDismiss(activityID: activityID, callback: callback)
     }
-    
+
     // MARK: - Lock Screen Widgets
-    
+
     /// Present a lock screen widget.
     /// - Parameter descriptor: The widget descriptor
     /// - Throws: AtollExtensionKitError if presentation fails
@@ -116,15 +130,9 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Widget descriptor validation failed")
         }
-        
-        let isAuthorized = try await checkAuthorization()
-        guard isAuthorized else {
-            throw AtollExtensionKitError.notAuthorized
-        }
-        
-        try await connectionManager.presentLockScreenWidget(descriptor)
+        try await perform { try await $0.presentLockScreenWidget(descriptor.rpcValue) }
     }
-    
+
     /// Update an existing lock screen widget.
     /// - Parameter descriptor: Updated descriptor (must have same ID)
     /// - Throws: AtollExtensionKitError if update fails
@@ -132,22 +140,21 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Widget descriptor validation failed")
         }
-        
-        try await connectionManager.updateLockScreenWidget(descriptor)
+        try await perform { try await $0.updateLockScreenWidget(descriptor.rpcValue) }
     }
-    
+
     /// Dismiss a lock screen widget.
     /// - Parameter widgetID: The widget identifier to dismiss
     /// - Throws: AtollExtensionKitError if dismissal fails
     public func dismissLockScreenWidget(widgetID: String) async throws {
-        try await connectionManager.dismissLockScreenWidget(widgetID: widgetID)
+        try await perform { try await $0.dismissLockScreenWidget(widgetID: widgetID) }
     }
-    
+
     /// Register a callback for when a widget is dismissed.
     /// - Parameter widgetID: The widget to monitor
     /// - Parameter callback: Called when widget is dismissed
     public func onWidgetDismiss(widgetID: String, callback: @escaping () -> Void) {
-        widgetDismissalHandlers[widgetID] = callback
+        rpcClient.onWidgetDismiss(widgetID: widgetID, callback: callback)
     }
 
     // MARK: - Notch Experiences
@@ -158,13 +165,7 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Notch descriptor validation failed")
         }
-
-        let isAuthorized = try await checkAuthorization()
-        guard isAuthorized else {
-            throw AtollExtensionKitError.notAuthorized
-        }
-
-        try await connectionManager.presentNotchExperience(descriptor)
+        try await perform { try await $0.presentNotchExperience(descriptor.rpcValue) }
     }
 
     /// Update a notch experience.
@@ -173,64 +174,27 @@ public final class AtollClient: @unchecked Sendable {
         guard descriptor.isValid else {
             throw AtollExtensionKitError.invalidDescriptor(reason: "Notch descriptor validation failed")
         }
-
-        try await connectionManager.updateNotchExperience(descriptor)
+        try await perform { try await $0.updateNotchExperience(descriptor.rpcValue) }
     }
 
     /// Dismiss a notch experience.
     /// - Parameter experienceID: Identifier of the notch experience
     public func dismissNotchExperience(experienceID: String) async throws {
-        try await connectionManager.dismissNotchExperience(experienceID: experienceID)
+        try await perform { try await $0.dismissNotchExperience(experienceID: experienceID) }
     }
 
     /// Register a callback for notch experience dismissal events.
     public func onNotchExperienceDismiss(experienceID: String, callback: @escaping () -> Void) {
-        notchDismissalHandlers[experienceID] = callback
+        rpcClient.onNotchExperienceDismiss(experienceID: experienceID, callback: callback)
     }
-    
-    // MARK: - Private Helpers
-    
-    private func setupNotificationHandlers() {
-        connectionManager.onAuthorizationChange = { [weak self] isAuthorized in
-            Task { @MainActor in
-                self?.authorizationCallbacks.forEach { $0(isAuthorized) }
-            }
-        }
-        
-        connectionManager.onActivityDismiss = { [weak self] activityID in
-            Task { @MainActor in
-                self?.activityDismissalHandlers[activityID]?()
-                self?.activityDismissalHandlers.removeValue(forKey: activityID)
-            }
-        }
-        
-        connectionManager.onWidgetDismiss = { [weak self] widgetID in
-            Task { @MainActor in
-                self?.widgetDismissalHandlers[widgetID]?()
-                self?.widgetDismissalHandlers.removeValue(forKey: widgetID)
-            }
-        }
 
-        connectionManager.onNotchExperienceDismiss = { [weak self] experienceID in
-            Task { @MainActor in
-                self?.notchDismissalHandlers[experienceID]?()
-                self?.notchDismissalHandlers.removeValue(forKey: experienceID)
-            }
+    // MARK: - Private Helpers
+
+    private func perform<T>(_ operation: (AtollRPCClient) async throws -> T) async throws -> T {
+        do {
+            return try await operation(rpcClient)
+        } catch {
+            throw AtollExtensionKitError.from(error, atollInstalled: isAtollInstalled)
         }
-    }
-    
-    private func isVersionCompatible(installed: String, required: String) -> Bool {
-        let installedParts = installed.split(separator: ".").compactMap { Int($0) }
-        let requiredParts = required.split(separator: ".").compactMap { Int($0) }
-        
-        for (index, requiredPart) in requiredParts.enumerated() {
-            guard index < installedParts.count else { return false }
-            if installedParts[index] < requiredPart {
-                return false
-            } else if installedParts[index] > requiredPart {
-                return true
-            }
-        }
-        return true
     }
 }
